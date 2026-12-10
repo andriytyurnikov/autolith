@@ -45,103 +45,67 @@ let
   minimumSbclVersion = lib.removeSuffix "\n" (builtins.readFile "${src}/sbcl-minimum.version");
   fffSourceCommit = lib.removeSuffix "\n" (builtins.readFile "${src}/native/fff/commit");
 
-  # Git dependencies come from qlfile.lock, the same lock qlot installs from.
-  # The lock records each git source as
-  #   ("name" . (:class qlot/source/git:source-git
-  #              :initargs (:remote-url "URL" :ref "SHA") :version "git-SHA"))
-  # script/lock-nix-sources.lisp generates nix/sources.nix from this lock.
-  # Evaluation checks the repository URL and revision before using each hash.
-  # Most sources are fetched by fixed-output derivations at build time.
-  # Defingerprinter is still fetched at evaluation because its Nix code is imported.
-  qlotLock = builtins.readFile "${src}/qlfile.lock";
-  qlotGitSources =
+  # The Lisp dependency graph comes from qlfile.lock through
+  # script/lock-nix-sources.lisp. That script writes nix/sources.nix, which
+  # holds the source, the systems and the Lisp dependencies of every release
+  # that Autolith loads. Evaluation fails while the two files disagree, so
+  # nothing in the graph is edited by hand.
+  lispSources = import ./sources.nix;
+  lispSourcesCurrent = builtins.hashFile "sha256" "${src}/qlfile.lock" == lispSources.lock;
+
+  # A locked source is a fixed-output derivation, so evaluation downloads
+  # nothing, and a substituted package never needs its sources at all.
+  releaseSource = release:
+    if release ? github
+    then pkgs.fetchFromGitHub { inherit (release.github) owner repo rev hash; }
+    else pkgs.fetchzip { inherit (release) url hash; };
+
+  # Build settings that a release needs beyond its source and its Lisp
+  # dependencies. Each function receives the generated settings.
+  releaseOverrides = {
+    "cl+ssl" = _: { nativeLibs = [ pkgs.openssl ]; };
+    # The Quicklisp archive of NYAML includes dangling symlinks in its unused
+    # test data.
+    nyaml = _: {
+      postInstall = ''
+        rm -rf "$out/test/yaml-test-suite-data"
+      '';
+    };
+    # ColorLisp loads its bundled library if COLORLISP_NATIVE_LIBRARY is unset.
+    # It cannot build one, because the grammar sources are absent.
+    colorlisp = _: {
+      src = colorlispLispSource;
+      postInstall = ''
+        ln -s "${colorlispNativeLibrary}/lib/libcolorlisp-tree-sitter${sharedLibrary}" \
+          "$out/native/libcolorlisp-tree-sitter.so"
+      '';
+    };
+  };
+
+  # Build every release of RELEASES, with each Lisp dependency from the same set.
+  lispReleaseSet = releases: lib.fix (self: lib.mapAttrs (name: release:
     let
-      pattern = ''\("([^"]+)" \.[[:space:]]+\(:class qlot/source/git:source-git[[:space:]]+:initargs \(:remote-url "([^"]+)" :ref "([0-9a-f]{40})"\)'';
-      matches = builtins.filter builtins.isList (builtins.split pattern qlotLock);
-    in
-    builtins.listToAttrs (map (match: {
-      name = builtins.elemAt match 0;
-      value = {
-        url = builtins.elemAt match 1;
-        rev = builtins.elemAt match 2;
+      settings = {
+        pname = name;
+        inherit (release) version systems;
+        src = releaseSource release;
+        lispLibs = map (dependency: self.${dependency}) release.lispLibs;
       };
-    }) matches);
-  qlotEntry = name:
-    qlotGitSources.${name}
-      or (throw "qlfile.lock has no git source named ${name}; add it to the qlfile and run ./script/bootstrap.");
-  qlotSourceHashes = import ./sources.nix;
-  qlotSourceMatches = name:
-    let
-      entry = qlotEntry name;
-      locked = qlotSourceHashes.${name} or {};
     in
-    locked ? owner && locked ? repo
-    && entry.url == "https://github.com/${locked.owner}/${locked.repo}.git"
-    && entry.rev == (locked.rev or null);
-  qlotSourcesOutOfDate = builtins.filter
-    (name: !qlotSourceMatches name)
-    (builtins.attrNames qlotGitSources);
-  qlotSourcesNotLocked = lib.subtractLists
-    (builtins.attrNames qlotGitSources) (builtins.attrNames qlotSourceHashes);
-  qlotLockedSource = name:
-    assert lib.assertMsg (qlotSourceMatches name)
-      "nix/sources.nix does not match qlfile.lock for ${name}; run sbcl --script script/lock-nix-sources.lisp.";
-    qlotSourceHashes.${name};
-  qlotSource = name:
-    pkgs.fetchFromGitHub { inherit (qlotLockedSource name) owner repo rev hash; };
+    sbcl.buildASDFSystem (settings // (releaseOverrides.${name} or (_: { })) settings))
+    releases);
+
+  # The test releases add FiveAM and change no release of the package, so the
+  # derivations that the two sets share are the same.
+  lispReleases = lispReleaseSet lispSources.releases;
+  testLispReleases = lispReleaseSet (lispSources.releases // lispSources.testReleases);
+
   # Evaluation imports the Nix expression of this source, so evaluation fetches
-  # it. The hash pins the same store path that qlotSource builds.
-  qlotEvaluationSource = name:
-    let
-      locked = qlotLockedSource name;
-    in
-    builtins.fetchTree {
-      type = "github";
-      inherit (locked) owner repo rev;
-      narHash = locked.hash;
-    };
-  qlotVersion = name: "git-${builtins.substring 0 12 (qlotEntry name).rev}";
-
-  # Every git source in the lock must have build metadata below. A dependency
-  # added to the qlfile without a buildASDFSystem entry fails evaluation here
-  # instead of quietly shipping a release that never loaded it.
-  qlotLibrariesWithBuildMetadata = [
-    "agentcomms" "argo" "cl+ssl" "cl-colorist" "cl-exec-sandbox" "cl-hashline" "cl-jobpond"
-    "cl-jpeg" "cl-llm-provider-api" "cl-lsp" "cl-resources" "cl-rfc8252" "cl-rfc8628"
-    "cl-skills" "cl-termdown" "cl-worktree" "clasted" "clermaid" "clifff" "clinedi"
-    "clinker-transcript" "colordiff" "colorlisp" "daphne" "datalisp" "defingerprinter" "fetch-gist"
-    "idsmall" "image-daemon" "lambda-debugger" "lisp-em" "lisp-layout" "llh2" "ls-compat" "ls-flock"
-    "mcparen" "org-templater" "parenchek" "prezdivka" "sbcl-generations" "sbcl-workers" "setinka" "sexp-config"
-    "sexp-store" "sito" "sophisticated-clipboard" "structlisp" "surgeon" "yolokuva"
-  ];
-  qlotSourcesWithoutBuildMetadata =
-    lib.subtractLists qlotLibrariesWithBuildMetadata (builtins.attrNames qlotGitSources);
-
-  # Use the locked sources throughout the Lisp package scope.
-  lispPackages = sbcl.pkgs.overrideScope (final: previous: {
-    cl_plus_ssl = previous.cl_plus_ssl.overrideAttrs {
-      version = qlotVersion "cl+ssl";
-      src = qlotSource "cl+ssl";
-    };
-    cl-jpeg = previous.cl-jpeg.overrideAttrs {
-      version = qlotVersion "cl-jpeg";
-      src = qlotSource "cl-jpeg";
-    };
-  });
-
-  # Quicklisp's NYAML archive includes dangling symlinks in its unused test data.
-  nyaml = lispPackages.nyaml.overrideAttrs (old: {
-    postInstall = (old.postInstall or "") + ''
-      rm -rf "$out/test/yaml-test-suite-data"
-    '';
-  });
-
-  defingerprinterSource = qlotEvaluationSource "defingerprinter";
-  defingerprinter = sbcl.buildASDFSystem {
-    pname = "defingerprinter";
-    version = qlotVersion "defingerprinter";
-    src = defingerprinterSource;
-    lispLibs = with lispPackages; [ cffi babel bordeaux-threads ];
+  # it. The hash pins the same store path that releaseSource builds.
+  defingerprinterSource = builtins.fetchTree {
+    type = "github";
+    inherit (lispSources.releases.defingerprinter.github) owner repo rev;
+    narHash = lispSources.releases.defingerprinter.github.hash;
   };
 
   # Import upstream packaging from the same locked checkout as the Lisp binding.
@@ -165,7 +129,7 @@ let
     else null;
 
   defingerprinterChecks = pkgs.runCommand "autolith-defingerprinter-checks" {
-    nativeBuildInputs = [ (sbcl.withPackages (_: [ defingerprinter ])) ];
+    nativeBuildInputs = [ (sbcl.withPackages (_: [ lispReleases.defingerprinter ])) ];
   } ''
     export HOME="$TMPDIR/home"
     mkdir -p "$HOME"
@@ -181,220 +145,11 @@ let
     touch "$out"
   '';
 
-  agentcomms = sbcl.buildASDFSystem {
-    pname = "agentcomms";
-    version = qlotVersion "agentcomms";
-    src = qlotSource "agentcomms";
-    lispLibs = [ argo llh2 lsCompat ] ++ (with lispPackages; [
-      babel
-      bordeaux-threads
-      cl-base64
-      ironclad
-      serapeum
-      usocket
-    ]);
-  };
-
-  llh2 = sbcl.buildASDFSystem {
-    pname = "llh2";
-    version = qlotVersion "llh2";
-    src = qlotSource "llh2";
-    systems = [ "llh2" ];
-    lispLibs = with lispPackages; [
-      bordeaux-threads
-      cl-base64
-      serapeum
-    ];
-  };
-
-  clColorist = sbcl.buildASDFSystem {
-    pname = "cl-colorist";
-    version = qlotVersion "cl-colorist";
-    src = qlotSource "cl-colorist";
-  };
-
-  clLlmProviderApi = sbcl.buildASDFSystem {
-    pname = "cl-llm-provider-api";
-    version = qlotVersion "cl-llm-provider-api";
-    systems = [
-      "cl-llm-provider-api"
-      "cl-llm-provider-api/wire"
-      "cl-llm-provider-api/dexador"
-      "cl-llm-provider-api/context"
-      "cl-llm-provider-api/contracts"
-      "cl-llm-provider-api/registry"
-    ];
-    src = qlotSource "cl-llm-provider-api";
-    lispLibs = with lispPackages; [
-      argo
-      babel
-      bordeaux-threads
-      ironclad
-      yason
-      dexador
-      cl_plus_ssl
-      usocket
-      clinkerTranscript
-      clRfc8628
-    ];
-  };
-
-  clLsp = sbcl.buildASDFSystem {
-    pname = "cl-lsp";
-    version = qlotVersion "cl-lsp";
-    src = qlotSource "cl-lsp";
-    lispLibs = [ argo sexpConfig ] ++ (with lispPackages; [
-      bordeaux-threads
-      quri
-      serapeum
-    ]);
-  };
-
-  clRfc8252 = sbcl.buildASDFSystem {
-    pname = "cl-rfc8252";
-    version = qlotVersion "cl-rfc8252";
-    src = qlotSource "cl-rfc8252";
-    lispLibs = [ clRfc8628 ] ++ (with lispPackages; [
-      babel
-      cl-base64
-      ironclad
-      quri
-      usocket
-    ]);
-  };
-  clRfc8628 = sbcl.buildASDFSystem {
-    pname = "cl-rfc8628";
-    version = qlotVersion "cl-rfc8628";
-    src = qlotSource "cl-rfc8628";
-    lispLibs = with lispPackages; [
-      bordeaux-threads
-      cl-base64
-      dexador
-      quri
-      yason
-    ];
-  };
-
-  clinkerTranscript = sbcl.buildASDFSystem {
-    pname = "clinker-transcript";
-    version = qlotVersion "clinker-transcript";
-    src = qlotSource "clinker-transcript";
-    lispLibs = with lispPackages; [
-      yason
-      structlisp
-    ];
-  };
-
-  lambdaDebugger = sbcl.buildASDFSystem {
-    pname = "lambda-debugger";
-    version = qlotVersion "lambda-debugger";
-    src = qlotSource "lambda-debugger";
-    lispLibs = [ lispPackages.trivial-gray-streams ];
-  };
-
-  imageDaemon = sbcl.buildASDFSystem {
-    pname = "image-daemon";
-    version = qlotVersion "image-daemon";
-    src = qlotSource "image-daemon";
-    systems = [ "image-daemon" "image-daemon/runtime" "image-daemon/eval" "image-daemon/messages" ];
-    lispLibs = [
-      idsmall
-      lispPackages.ironclad
-      lispPackages.bordeaux-threads
-      lispPackages.serapeum
-      lsCompat
-      lsFlock
-      sexpConfig
-      sexpStore
-      structlisp
-      lispPackages.trivial-gray-streams
-    ];
-  };
-
-  argo = sbcl.buildASDFSystem {
-    pname = "argo";
-    version = qlotVersion "argo";
-    src = qlotSource "argo";
-    lispLibs = with lispPackages; [
-      flexi-streams
-      serapeum
-      yason
-    ];
-  };
-
-  setinka = sbcl.buildASDFSystem {
-    pname = "setinka";
-    version = qlotVersion "setinka";
-    src = qlotSource "setinka";
-    lispLibs = with lispPackages; [
-      bordeaux-threads
-      serapeum
-    ];
-  };
-
-  lsCompat = sbcl.buildASDFSystem {
-    pname = "ls-compat";
-    version = qlotVersion "ls-compat";
-    src = qlotSource "ls-compat";
-    systems = [ "ls-compat" "ls-compat/posix" "ls-compat/files" "ls-compat/tcp" ];
-    lispLibs = with lispPackages; [
-      babel
-      serapeum
-      usocket
-    ];
-  };
-
-  lsFlock = sbcl.buildASDFSystem {
-    pname = "ls-flock";
-    version = qlotVersion "ls-flock";
-    src = qlotSource "ls-flock";
-    lispLibs = with lispPackages; [
-      bordeaux-threads
-    ];
-  };
-
-  clSkills = sbcl.buildASDFSystem {
-    pname = "cl-skills";
-    version = qlotVersion "cl-skills";
-    src = qlotSource "cl-skills";
-    systems = [ "cl-skills" "cl-skills/executable" ];
-    lispLibs = [
-      clLlmProviderApi
-      lispPackages.ironclad
-      lsCompat
-      nyaml
-      lispPackages.serapeum
-      sexpConfig
-    ];
-  };
-
-  clinedi = sbcl.buildASDFSystem {
-    pname = "clinedi";
-    version = qlotVersion "clinedi";
-    src = qlotSource "clinedi";
-    systems = [ "clinedi" "clinedi/posix" "clinedi/lisp-layout" ];
-    lispLibs = [ clColorist parenchek ] ++ (with lispPackages; [ bordeaux-threads trivial-gray-streams ]);
-  };
-
-  mcparen = sbcl.buildASDFSystem {
-    pname = "mcparen";
-    version = qlotVersion "mcparen";
-    src = qlotSource "mcparen";
-    systems = [ "mcparen" "mcparen/managed" ];
-    lispLibs = [ argo lsCompat ] ++ (with lispPackages; [
-      babel
-      bordeaux-threads
-      dexador
-      quri
-      serapeum
-    ]);
-  };
-
-  colorlispSource = qlotSource "colorlisp";
+  colorlispSource = releaseSource lispSources.releases.colorlisp;
 
   colorlispNativeLibrary = pkgs.stdenv.mkDerivation {
     pname = "colorlisp-tree-sitter";
-    version = qlotVersion "colorlisp";
+    inherit (lispSources.releases.colorlisp) version;
     src = colorlispSource;
     # Any SBCL can run the build script, so the cached nixpkgs one is used.
     nativeBuildInputs = [ pkgs.sbcl ];
@@ -423,239 +178,7 @@ let
     rm -r "$out/vendor/grammars" "$out/vendor/tree-sitter" "$out/vendor/common"
   '';
 
-  colorlisp = sbcl.buildASDFSystem {
-    pname = "colorlisp";
-    version = qlotVersion "colorlisp";
-    src = colorlispLispSource;
-    lispLibs = with lispPackages; [
-      babel
-      cffi
-      cl-ppcre
-    ];
-    # ColorLisp loads its bundled library when COLORLISP_NATIVE_LIBRARY is
-    # unset. It cannot build one, because the grammar sources are absent.
-    postInstall = ''
-      ln -s "${colorlispNativeLibrary}/lib/libcolorlisp-tree-sitter${sharedLibrary}" \
-        "$out/native/libcolorlisp-tree-sitter.so"
-    '';
-  };
-
-  colordiff = sbcl.buildASDFSystem {
-    pname = "colordiff";
-    version = qlotVersion "colordiff";
-    src = qlotSource "colordiff";
-    lispLibs = [
-      clColorist
-      colorlisp
-    ];
-  };
-
-  clermaid = sbcl.buildASDFSystem {
-    pname = "clermaid";
-    version = qlotVersion "clermaid";
-    src = qlotSource "clermaid";
-    lispLibs = [ clinedi ];
-  };
-
-  lispEm = sbcl.buildASDFSystem {
-    pname = "lisp-em";
-    version = qlotVersion "lisp-em";
-    src = qlotSource "lisp-em";
-    systems = [ "lisp-em" ];
-    lispLibs = [ argo lispPackages.cl-base64 ];
-  };
-
-  lispLayout = sbcl.buildASDFSystem {
-    pname = "lisp-layout";
-    version = qlotVersion "lisp-layout";
-    src = qlotSource "lisp-layout";
-    systems = [ "lisp-layout" ];
-    lispLibs = [ lispPackages.serapeum ];
-  };
-
-  clTermdown = sbcl.buildASDFSystem {
-    pname = "cl-termdown";
-    version = qlotVersion "cl-termdown";
-    src = qlotSource "cl-termdown";
-    lispLibs = with lispPackages; [
-      clinedi
-      clermaid
-      colordiff
-      colorlisp
-      serapeum
-    ];
-  };
-
-  parenchek = sbcl.buildASDFSystem {
-    pname = "parenchek";
-    version = qlotVersion "parenchek";
-    src = qlotSource "parenchek";
-    lispLibs = [ lsCompat ] ++ (with lispPackages; [
-      serapeum
-    ]);
-  };
-
-  orgTemplater = sbcl.buildASDFSystem {
-    pname = "org-templater";
-    version = qlotVersion "org-templater";
-    src = qlotSource "org-templater";
-  };
-
-  structlisp = sbcl.buildASDFSystem {
-    pname = "structlisp";
-    version = qlotVersion "structlisp";
-    src = qlotSource "structlisp";
-  };
-
-  clHashline = sbcl.buildASDFSystem {
-    pname = "cl-hashline";
-    version = qlotVersion "cl-hashline";
-    src = qlotSource "cl-hashline";
-    systems = [ "cl-hashline" ];
-    lispLibs = [ structlisp ] ++ (with lispPackages; [ babel ironclad ]);
-  };
-
-  clifff = sbcl.buildASDFSystem {
-    pname = "clifff";
-    version = qlotVersion "clifff";
-    src = qlotSource "clifff";
-    lispLibs = with lispPackages; [
-      bordeaux-threads
-      cffi
-    ];
-  };
-
-  sexpStore = sbcl.buildASDFSystem {
-    pname = "sexp-store";
-    version = qlotVersion "sexp-store";
-    src = qlotSource "sexp-store";
-    lispLibs = [ lsCompat lsFlock sexpConfig ];
-  };
-
-  datalisp = sbcl.buildASDFSystem {
-    pname = "datalisp";
-    version = qlotVersion "datalisp";
-    src = qlotSource "datalisp";
-    lispLibs = [ sexpConfig sexpStore ] ++ (with lispPackages; [ alexandria serapeum ]);
-  };
-
-  sbclWorkers = sbcl.buildASDFSystem {
-    pname = "sbcl-workers";
-    version = qlotVersion "sbcl-workers";
-    src = qlotSource "sbcl-workers";
-    systems = [ "sbcl-workers" "sbcl-workers/host-callbacks" ];
-    lispLibs = [ lsCompat sexpStore ] ++ (with lispPackages; [
-      bordeaux-threads
-      trivial-gray-streams
-    ]);
-  };
-
-  yolokuva = sbcl.buildASDFSystem {
-    pname = "yolokuva";
-    version = qlotVersion "yolokuva";
-    src = qlotSource "yolokuva";
-    systems = [ "yolokuva" "yolokuva/opticl" ];
-    lispLibs = with lispPackages; [ opticl ];
-  };
-
-  surgeon = sbcl.buildASDFSystem {
-    pname = "surgeon";
-    version = qlotVersion "surgeon";
-    src = qlotSource "surgeon";
-    lispLibs = [ lsCompat ] ++ (with lispPackages; [
-      closer-mop
-      serapeum
-    ]);
-  };
-
-  idsmall = sbcl.buildASDFSystem {
-    pname = "idsmall";
-    version = qlotVersion "idsmall";
-    src = qlotSource "idsmall";
-    lispLibs = with lispPackages; [ bordeaux-threads ];
-  };
-
-  prezdivka = sbcl.buildASDFSystem {
-    pname = "prezdivka";
-    version = qlotVersion "prezdivka";
-    src = qlotSource "prezdivka";
-  };
-
-  sito = sbcl.buildASDFSystem {
-    pname = "sito";
-    version = qlotVersion "sito";
-    src = qlotSource "sito";
-  };
-
-  sexpConfig = sbcl.buildASDFSystem {
-    pname = "sexp-config";
-    version = qlotVersion "sexp-config";
-    src = qlotSource "sexp-config";
-  };
-
-  sophisticatedClipboard = sbcl.buildASDFSystem {
-    pname = "sophisticated-clipboard";
-    version = qlotVersion "sophisticated-clipboard";
-    src = qlotSource "sophisticated-clipboard";
-    lispLibs = with lispPackages; [ cl-base64 flexi-streams ];
-  };
-
-  sbclGenerations = sbcl.buildASDFSystem {
-    pname = "sbcl-generations";
-    version = qlotVersion "sbcl-generations";
-    src = qlotSource "sbcl-generations";
-    lispLibs = with lispPackages; [ bordeaux-threads ironclad ];
-  };
-
-  clJobpond = sbcl.buildASDFSystem {
-    pname = "cl-jobpond";
-    version = qlotVersion "cl-jobpond";
-    src = qlotSource "cl-jobpond";
-    systems = [
-      "cl-jobpond"
-      "cl-jobpond/durable-state"
-      "cl-jobpond/schedules"
-      "cl-jobpond/mailboxes"
-      "cl-jobpond/completions"
-    ];
-    lispLibs = with lispPackages; [ bordeaux-threads ];
-  };
-
-  clResources = sbcl.buildASDFSystem {
-    pname = "cl-resources";
-    version = qlotVersion "cl-resources";
-    src = qlotSource "cl-resources";
-    lispLibs = with lispPackages; [ babel bordeaux-threads ];
-  };
-
-  clWorktree = sbcl.buildASDFSystem {
-    pname = "cl-worktree";
-    version = qlotVersion "cl-worktree";
-    src = qlotSource "cl-worktree";
-  };
-
-  clasted = sbcl.buildASDFSystem {
-    pname = "clasted";
-    version = qlotVersion "clasted";
-    src = qlotSource "clasted";
-    systems = [ "clasted" "clasted/ast-grep" ];
-    lispLibs = [ argo ] ++ (with lispPackages; [ babel ironclad ]);
-  };
-
-  daphne = sbcl.buildASDFSystem {
-    pname = "daphne";
-    version = qlotVersion "daphne";
-    src = qlotSource "daphne";
-    lispLibs = [ argo ] ++ (with lispPackages; [ babel bordeaux-threads ]);
-  };
-
-  clExecSandboxSource = qlotSource "cl-exec-sandbox";
-
-  clExecSandbox = sbcl.buildASDFSystem {
-    pname = "cl-exec-sandbox";
-    version = qlotVersion "cl-exec-sandbox";
-    src = clExecSandboxSource;
-  };
+  clExecSandboxSource = releaseSource lispSources.releases.cl-exec-sandbox;
 
   # Full-access execution on Linux and macOS still needs process-group supervision.
   # Linux also builds the sandbox helper for seccomp and network namespaces;
@@ -706,80 +229,12 @@ let
     '';
   };
 
-  fetchGist = sbcl.buildASDFSystem {
-    pname = "fetch-gist";
-    version = qlotVersion "fetch-gist";
-    src = qlotSource "fetch-gist";
-    lispLibs = with lispPackages; [
-      dexador
-      plump
-    ];
-  };
-
   autolithSystem = sbcl.buildASDFSystem {
     pname = "autolith";
     version = lib.removeSuffix "\n" (builtins.readFile "${src}/VERSION");
     inherit src;
     systems = [ "autolith" "autolith/structural" "autolith/debug" ];
-    lispLibs = with lispPackages; [
-      agentcomms
-      argo
-      bordeaux-threads
-      cl-base64
-      cffi
-      clingon
-      closer-mop
-      colorlisp
-      colordiff
-      clTermdown
-      lispEm
-      lispLayout
-      dexador
-      defingerprinter
-      fetchGist
-      ironclad
-      parenchek
-      orgTemplater
-      quri
-      serapeum
-      alexandria
-      split-sequence
-      trivial-gray-streams
-      clColorist
-      clinedi
-      clExecSandbox
-      clHashline
-      clifff
-      clinkerTranscript
-      clJobpond
-      clLlmProviderApi
-      clLsp
-      clResources
-      clRfc8252
-      clRfc8628
-      clSkills
-      clWorktree
-      clasted
-      daphne
-      datalisp
-      idsmall
-      imageDaemon
-      lambdaDebugger
-      lsCompat
-      lsFlock
-      mcparen
-      prezdivka
-      sbclGenerations
-      sbclWorkers
-      setinka
-      sito
-      sexpConfig
-      sexpStore
-      sophisticatedClipboard
-      structlisp
-      surgeon
-      yolokuva
-    ];
+    lispLibs = map (name: lispReleases.${name}) lispSources.packageLibs;
     nativeBuildInputs = [ pkgs.git ];
 
     postInstall = ''
@@ -859,7 +314,8 @@ let
   autolithTests = autolithSystem.overrideLispAttrs (old: {
     pname = "autolith-tests";
     systems = old.systems ++ [ "autolith/tests" ];
-    lispLibs = old.lispLibs ++ (with lispPackages; [ fiveam ]);
+    lispLibs = map (name: testLispReleases.${name})
+      (lib.unique (lispSources.packageLibs ++ lispSources.testLibs));
   });
 
   testRuntime = sbcl.withPackages (_: [ autolithTests ]);
@@ -984,12 +440,8 @@ let
   ];
 
 in
-assert lib.assertMsg (qlotSourcesWithoutBuildMetadata == [])
-  "qlfile.lock git sources without Nix build metadata in nix/package.nix: ${toString qlotSourcesWithoutBuildMetadata}";
-assert lib.assertMsg (qlotSourcesOutOfDate == [] && qlotSourcesNotLocked == [])
-  "nix/sources.nix does not match qlfile.lock for ${toString (qlotSourcesOutOfDate ++ qlotSourcesNotLocked)}; run sbcl --script script/lock-nix-sources.lisp.";
-assert lib.assertMsg (lib.subtractLists (builtins.attrNames qlotGitSources) qlotLibrariesWithBuildMetadata == [])
-  "nix/package.nix lists build metadata for libraries no longer in qlfile.lock: ${toString (lib.subtractLists (builtins.attrNames qlotGitSources) qlotLibrariesWithBuildMetadata)}";
+assert lib.assertMsg lispSourcesCurrent
+  "nix/sources.nix does not match qlfile.lock; run sbcl --script script/lock-nix-sources.lisp.";
 assert with pkgs.stdenv.hostPlatform;
   (isLinux && (isx86_64 || isAarch64)) || (isDarwin && isAarch64);
 assert lib.versionAtLeast sbcl.version minimumSbclVersion;
@@ -1067,12 +519,9 @@ pkgs.writeShellApplication {
   };
 
   passthru = {
-    inherit qlotGitSources;
-    inherit defingerprinter defingerprinterNative defingerprinterSupported defingerprinterChecks;
+    inherit defingerprinterNative defingerprinterSupported defingerprinterChecks;
     tests.defingerprinter = defingerprinterChecks;
-    inherit autolithSystem clColorist clExecSandbox clifff clinedi clJobpond
-      colorlisp colorlispNativeLibrary datalisp fffLibrary idsmall
-      activeImage recoveryImage runtime sandboxHelper sbcl sbclGenerations sbclSource mcparen testRuntime
-      sbclWorkers sexpConfig sexpStore;
+    inherit autolithSystem colorlispNativeLibrary fffLibrary lispReleases
+      activeImage recoveryImage runtime sandboxHelper sbcl sbclSource testRuntime;
   };
 }
