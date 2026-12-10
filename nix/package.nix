@@ -695,7 +695,7 @@ let
     cargoHash = "sha256-v9Bqp7kXtMPwTaoyiaMZA47AUjAN3EkCeSa94JWauyA=";
     cargoBuildFlags = [ "-p" "fff-c" ];
     cargoTestFlags = [ "-p" "fff-c" ];
-    nativeBuildInputs = [ pkgs.cmake pkgs.pkg-config ];
+    nativeBuildInputs = [ pkgs.pkg-config ];
     buildInputs = [ pkgs.zlib ];
     installPhase = ''
       runHook preInstall
