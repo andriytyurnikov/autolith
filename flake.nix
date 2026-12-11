@@ -87,21 +87,34 @@
             meta.description = "Run Autolith";
           };
 
+          # The shell loads Autolith from the checkout and every Lisp
+          # dependency from the store, as qlfile.lock pins them through
+          # nix/sources.nix. The native libraries also come from the store, so
+          # the shell needs no Rust or C toolchain.
           devShells.default = pkgs.mkShell {
-            inputsFrom = [ autolith.autolithSystem autolith.fffLibrary ];
-            packages = [ autolith.sbcl pkgs.just ]
+            packages = [ autolith.developmentRuntime pkgs.git pkgs.just ]
               ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.bubblewrap ];
-            buildInputs = [ pkgs.openssl ];
-            shellHook = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
-              export CL_EXEC_SANDBOX_BWRAP="''${CL_EXEC_SANDBOX_BWRAP:-${pkgs.bubblewrap}/bin/bwrap}"
-            '';
-            AUTOLITH_SBCL = "${autolith.sbcl}/bin/sbcl";
+            AUTOLITH_SBCL = "${autolith.developmentRuntime}/bin/sbcl";
             AUTOLITH_SBCL_SOURCE_ROOT = "${autolith.sbclSource}";
-            # Nix and host SBCL can share a version but use different collectors.
-            ASDF_OUTPUT_TRANSLATIONS = ''
-              (:output-translations
-                (t (:user-cache "autolith-nix" "${builtins.baseNameOf (toString autolith.sbcl)}"))
-                :ignore-inherited-configuration)
+            AUTOLITH_DEPENDENCY_SOURCE = "asdf";
+            AUTOLITH_FFF_LIBRARY =
+              "${autolith.fffLibrary}/lib/libfff_c${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}";
+            CL_EXEC_SANDBOX_PROCESS_GROUP_HELPER =
+              "${autolith.sandboxHelper}/libexec/cl-exec-sandbox-process-group";
+            shellHook = pkgs.lib.optionalString autolith.defingerprinterSupported ''
+              export AUTOLITH_DEFINGERPRINTER_LIBRARY="${autolith.defingerprinterNative.lib}/lib/libdefingerprinter${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
+            '' + pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+              export CL_EXEC_SANDBOX_BWRAP="''${CL_EXEC_SANDBOX_BWRAP:-${pkgs.bubblewrap}/bin/bwrap}"
+              export CL_EXEC_SANDBOX_HELPER="${autolith.sandboxHelper}/libexec/cl-exec-sandbox-helper"
+            '' + ''
+              # The SBCL wrapper maps each store dependency to its own FASLs.
+              # Everything else, the checkout included, compiles to a cache of
+              # its own, because Nix and host SBCL can share a version but use
+              # different collectors.
+              export ASDF_OUTPUT_TRANSLATIONS="/:''${XDG_CACHE_HOME:-$HOME/.cache}/common-lisp/autolith-nix/${builtins.baseNameOf (toString autolith.sbcl)}/"
+              printf '%s\n' \
+                "Autolith: Lisp dependencies load from the Nix store, as qlfile.lock pins them." \
+                "Autolith: Autolith itself loads from this checkout." >&2
             '';
           };
 

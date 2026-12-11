@@ -279,14 +279,22 @@ let
     '';
   };
 
-  # The test system and FiveAM are development dependencies. Only the flake's
-  # checks load them, from this variant, so the package never contains them.
+  # The package and its tests load these releases. FiveAM and the other test
+  # dependencies are development dependencies, so the package never
+  # contains them.
+  developmentLispLibs = map (name: testLispReleases.${name})
+    (lib.unique (lispSources.packageLibs ++ lispSources.testLibs));
+
+  # Only the flake's checks load the test system, from this variant.
   autolithTests = autolithSystem.overrideLispAttrs (old: {
     pname = "autolith-tests";
     systems = old.systems ++ [ "autolith/tests" ];
-    lispLibs = map (name: testLispReleases.${name})
-      (lib.unique (lispSources.packageLibs ++ lispSources.testLibs));
+    lispLibs = developmentLispLibs;
   });
+
+  # The development shell loads Autolith from the checkout and every
+  # dependency from the store, with the FASLs that the store already holds.
+  developmentRuntime = sbcl.withPackages (_: developmentLispLibs);
 
   testRuntime = sbcl.withPackages (_: [ autolithTests ]);
 
@@ -495,6 +503,7 @@ pkgs.writeShellApplication {
     inherit defingerprinterNative defingerprinterSupported defingerprinterChecks;
     tests.defingerprinter = defingerprinterChecks;
     inherit autolithSystem colorlispNativeLibrary fffLibrary lispReleases
-      activeImage recoveryImage runtime sandboxHelper sbcl sbclSource testRuntime;
+      activeImage developmentRuntime recoveryImage runtime sandboxHelper sbcl
+      sbclSource testRuntime;
   };
 }

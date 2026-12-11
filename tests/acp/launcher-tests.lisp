@@ -573,18 +573,24 @@ exit 1
   (with-test-fixture (':posix-shell "the source worker bootstrap boundary")
     (with-test-configuration (configuration root)
       (declare (ignore configuration))
-      (let ((setup      (merge-pathnames "setup.lisp" root))
-            (real-setup (or (uiop:getenv "AUTOLITH_PROJECT_SETUP")
-                            (namestring (asdf:system-relative-pathname
-                                         :autolith ".qlot/setup.lisp")))))
+      ;; The worker loads the setup file only for locked dependencies. A
+      ;; caller with inherited dependencies has no qlot setup to load, and the
+      ;; worker inherits its source registry instead.
+      (let* ((setup       (merge-pathnames "setup.lisp" root))
+             (inherited-p (equal (uiop:getenv "AUTOLITH_DEPENDENCY_SOURCE") "asdf"))
+             (real-setup  (and (not inherited-p)
+                               (or (uiop:getenv "AUTOLITH_PROJECT_SETUP")
+                                   (namestring (asdf:system-relative-pathname
+                                                :autolith ".qlot/setup.lisp"))))))
         (test--write-lisp-worker-text
          setup
-         (format nil "(write-line ~S)~%(write-line ~S *trace-output*)~%(finish-output)~%(finish-output *trace-output*)~%(load ~S)~%"
+         (format nil "(write-line ~S)~%(write-line ~S *trace-output*)~%(finish-output)~%(finish-output *trace-output*)~%~@[(load ~S)~%~]"
                  "bootstrap-stdout" "bootstrap-trace" real-setup))
         (acp-launcher-tests--call-with-roots
          root
          (lambda ()
-           (with-test-environment (("AUTOLITH_PROJECT_SETUP" (namestring setup)))
+           (with-test-environment (("AUTOLITH_PROJECT_SETUP"      (namestring setup))
+                                   ("AUTOLITH_DEPENDENCY_SOURCE" "qlot"))
              (with-input-from-string
                  (input (format nil "(:request :id 1 :operation :eval :arguments (:forms (~S)))~%"
                                 "(write-string \"worker-evaluation\")"))
