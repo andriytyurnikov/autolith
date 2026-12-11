@@ -1,6 +1,7 @@
 { pkgs
 , src
 , crane
+, defingerprinter
   # Packagers that ship Autolith under another name set these defaults in the
   # launcher. Nonempty AUTOLITH_* environment variables override these defaults.
 , directoryName ? null
@@ -125,27 +126,24 @@ let
   lispReleases = lispReleaseSet lispSources.releases;
   testLispReleases = lispReleaseSet (lispSources.releases // lispSources.testReleases);
 
-  # Evaluation imports the Nix expression of this source, so evaluation fetches
-  # it. The hash pins the same store path that releaseSource builds.
-  defingerprinterSource = builtins.fetchTree {
-    type = "github";
-    inherit (lispSources.releases.defingerprinter.github) owner repo rev;
-    narHash = lispSources.releases.defingerprinter.github.hash;
-  };
+  # The flake input supplies the native library and the Lisp tests. The
+  # generated graph supplies the Lisp binding, so both must name one rev.
+  defingerprinterSource =
+    let
+      locked = lispSources.releases.defingerprinter.github.rev;
+    in
+    assert lib.assertMsg (defingerprinter.rev == locked)
+      "The defingerprinter flake input must use rev ${locked} from qlfile.lock.";
+    defingerprinter;
 
-  # Import upstream packaging from the same locked checkout as the Lisp binding.
-  # Loading the ASDF system does not load this library or initialize its model.
   defingerprinterSupported = builtins.elem pkgs.stdenv.hostPlatform.system
     [ "aarch64-darwin" "aarch64-linux" "x86_64-linux" ];
-  defingerprinterPackages = (import "${defingerprinterSource}/nix/default.nix" {
-    inherit crane;
-  }) { inherit pkgs; };
   # The upstream postInstall moves the library to $lib before crane strips the
   # vendored crate paths from $out. Those paths in the library would keep every
   # crate source in the closure. Remove this override once upstream strips the
   # references from every output.
   defingerprinterNative = if defingerprinterSupported then
-    defingerprinterPackages.packages.default.overrideAttrs (old: {
+    defingerprinterSource.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs (old: {
       postInstall = (old.postInstall or "") + ''
         removeReferencesToVendoredSources "$lib" "$cargoVendorDir"
         removeReferencesToVendoredSources "$bin" "$cargoVendorDir"

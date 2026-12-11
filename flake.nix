@@ -8,6 +8,15 @@
     nixpkgs.url = "github:NixOS/nixpkgs/d482ef84049d9b7276b83a06e4e4d76983830097";
     crane.url = "github:ipetkov/crane";
 
+    # This rev must equal the defingerprinter rev in qlfile.lock. Evaluation
+    # fails while they differ.
+    defingerprinter = {
+      url = "github:chakanysystems/defingerprinter/20ff2c26a89ce18fad0dc8bb4fdfd97f3d98327d";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.crane.follows = "crane";
+      inputs.flake-parts.follows = "flake-parts";
+    };
+
     flake-parts = {
       url = "github:hercules-ci/flake-parts";
       inputs.nixpkgs-lib.follows = "nixpkgs";
@@ -47,7 +56,7 @@
           };
           autolith = import ./nix/package.nix {
             inherit pkgs;
-            inherit (inputs) crane;
+            inherit (inputs) crane defingerprinter;
             src = source;
           };
           upgradeSource = pkgs.runCommand "autolith-upgrade-regression-source" {} ''
@@ -58,7 +67,7 @@
           '';
           upgradeAutolith = import ./nix/package.nix {
             inherit pkgs;
-            inherit (inputs) crane;
+            inherit (inputs) crane defingerprinter;
             src = upgradeSource;
           };
           cacheName = builtins.baseNameOf (toString autolith.autolithSystem);
