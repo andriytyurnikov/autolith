@@ -17,9 +17,6 @@
 let
   lib = pkgs.lib;
   inherit (pkgs.stdenv.hostPlatform.extensions) sharedLibrary;
-  colorlispSharedLibraryFlag = if pkgs.stdenv.isDarwin
-    then "-dynamiclib"
-    else "-shared";
   # Build SBCL with the default generational collector, as the release runtime
   # does. nixpkgs selects the mark-region collector, whose saved cores are
   # mostly zero-filled pages: an empty core is 109 MiB rather than 33 MiB.
@@ -231,27 +228,9 @@ let
 
   colorlispSource = releaseSource lispSources.releases.colorlisp;
 
-  colorlispNativeLibrary = pkgs.stdenv.mkDerivation {
-    pname = "colorlisp-tree-sitter";
+  colorlispNativeLibrary = pkgs.callPackage ./colorlisp-native.nix {
     inherit (lispSources.releases.colorlisp) version;
     src = colorlispSource;
-    # Any SBCL can run the build script, so the cached nixpkgs one is used.
-    nativeBuildInputs = [ pkgs.sbcl ];
-    strictDeps = true;
-    dontConfigure = true;
-    buildPhase = ''
-      runHook preBuild
-      sbcl --noinform --disable-debugger --script script/build-native.lisp \
-        shared "$PWD/libcolorlisp-tree-sitter${sharedLibrary}" \
-        "$CC" "$AR" "${colorlispSharedLibraryFlag}"
-      runHook postBuild
-    '';
-    installPhase = ''
-      runHook preInstall
-      install -Dm755 libcolorlisp-tree-sitter${sharedLibrary} \
-        "$out/lib/libcolorlisp-tree-sitter${sharedLibrary}"
-      runHook postInstall
-    '';
   };
 
   # The Lisp system needs only its code, highlight queries and licenses. Its
@@ -265,55 +244,11 @@ let
 
   clExecSandboxSource = releaseSource lispSources.releases.cl-exec-sandbox;
 
-  # Full-access execution on Linux and macOS still needs process-group supervision.
-  # Linux also builds the sandbox helper for seccomp and network namespaces;
-  # macOS sandboxing uses the system Seatbelt backend instead.
-  sandboxHelper = pkgs.stdenv.mkDerivation {
-    pname = "cl-exec-sandbox-helper";
-    version = "0.1.0";
+  sandboxHelper = pkgs.callPackage ./sandbox-helper.nix {
     src = clExecSandboxSource;
-    nativeBuildInputs = [ bash ];
-    strictDeps = true;
-    dontConfigure = true;
-    buildPhase = ''
-      runHook preBuild
-      bash scripts/build-helper
-      runHook postBuild
-    '';
-    installPhase = ''
-      runHook preInstall
-      install -Dm755 build/cl-exec-sandbox-process-group \
-        "$out/libexec/cl-exec-sandbox-process-group"
-      ${lib.optionalString pkgs.stdenv.isLinux ''
-        install -Dm755 build/cl-exec-sandbox-helper \
-          "$out/libexec/cl-exec-sandbox-helper"
-      ''}
-      runHook postInstall
-    '';
   };
 
-  fffLibrary = pkgs.rustPlatform.buildRustPackage {
-    pname = "fff-c";
-    version = "unstable-${builtins.substring 0 7 fffSourceCommit}";
-    src = pkgs.fetchFromGitHub {
-      owner = "dmtrKovalenko";
-      repo = "fff";
-      rev = fffSourceCommit;
-      hash = "sha256-CKWthCiJzsonqqwrEacooZx6p1PbfXzWKprrartPfcQ=";
-    };
-    cargoHash = "sha256-v9Bqp7kXtMPwTaoyiaMZA47AUjAN3EkCeSa94JWauyA=";
-    cargoBuildFlags = [ "-p" "fff-c" ];
-    cargoTestFlags = [ "-p" "fff-c" ];
-    nativeBuildInputs = [ pkgs.pkg-config ];
-    buildInputs = [ pkgs.zlib ];
-    installPhase = ''
-      runHook preInstall
-      install -Dm755 \
-        "$(find target -type f -name 'libfff_c${sharedLibrary}' -print -quit)" \
-        "$out/lib/libfff_c${sharedLibrary}"
-      runHook postInstall
-    '';
-  };
+  fffLibrary = pkgs.callPackage ./fff.nix { commit = fffSourceCommit; };
 
   autolithSystem = buildLispSystem {
     pname = "autolith";
