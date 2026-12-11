@@ -22,6 +22,31 @@ let
   # an ELF core object and an executable embedding it, into lib/sbcl/src.
   # They are about 110 MiB each and nothing reads them. Remove the preInstall
   # deletion once the pinned nixpkgs no longer installs them.
+  # In this nixpkgs, pkgs.bash is the interactive shell with readline and
+  # ncurses. Scripts need only the non-interactive one, which
+  # writeShellApplication already uses.
+  bash = pkgs.bashNonInteractive;
+
+  # Autolith records source provenance with Git but never needs translated Git
+  # messages. Without translations, git-sh-i18n always selects its fallthrough
+  # scheme, so its gettext path is dead and its reference can go. Git never
+  # runs the contrib examples or the links to them, which pull in interactive
+  # bash. The binary cache
+  # has no such build, so skip the long Git test suite.
+  gitMinimal = (pkgs.gitMinimal.override {
+    nlsSupport = false;
+    doInstallCheck = false;
+  }).overrideAttrs (old: {
+    nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.removeReferencesTo ];
+    postFixup = (old.postFixup or "") + ''
+      grep -q '^GIT_INTERNAL_GETTEXT_SH_SCHEME=fallthrough$' \
+        "$out/libexec/git-core/git-sh-i18n"
+      remove-references-to -t ${pkgs.gettext} "$out/libexec/git-core/git-sh-i18n"
+      rm -r "$out/share/git/contrib" "$out/bin/git-jump" \
+        "$out/share/bash-completion/completions/git-prompt.sh"
+    '';
+  });
+
   sbcl = pkgs.wrapLisp {
     pkg = pkgs.sbcl.overrideAttrs (old: {
       markRegionGC = false;
@@ -187,7 +212,7 @@ let
     pname = "cl-exec-sandbox-helper";
     version = "0.1.0";
     src = clExecSandboxSource;
-    nativeBuildInputs = [ pkgs.bash ];
+    nativeBuildInputs = [ bash ];
     dontConfigure = true;
     buildPhase = ''
       runHook preBuild
@@ -240,7 +265,7 @@ let
     postInstall = ''
       # Detached sessions execute the source launcher directly, without the wrapper.
       substituteInPlace "$out/bin/autolith" \
-        --replace-fail '#!/usr/bin/env bash' '#!${pkgs.bash}/bin/bash'
+        --replace-fail '#!/usr/bin/env bash' '#!${bash}/bin/bash'
 
       rm -f "$out/.gitignore"
       cp ${src}/.gitignore "$out/.gitignore"
@@ -295,7 +320,7 @@ let
       # including direct worker and development-runtime invocations.
       mv "$out/bin/sbcl" "$out/bin/.autolith-sbcl"
       cat > "$out/bin/sbcl" <<EOF
-      #!${pkgs.bash}/bin/bash
+      #!${bash}/bin/bash
       source "${autolithSystem}/script/launcher-cli.sh"
       autolith_launcher_capture_asdf_environment
       # Keep private startup independent of the captured caller configuration.
@@ -332,7 +357,7 @@ let
   # source. A saved SBCL core is not bit-for-bit reproducible, and its manifest
   # records the build time, so this output must not be rebuilt for comparison.
   recoveryImage = pkgs.runCommand "autolith-recovery-image-${autolithSystem.version}" {
-    nativeBuildInputs = [ pkgs.gitMinimal ];
+    nativeBuildInputs = [ gitMinimal ];
   } ''
     export HOME="$TMPDIR/home"
     export XDG_CONFIG_HOME="$TMPDIR/config"
@@ -360,7 +385,7 @@ let
   # Durable self-modifications are replay scripts in private Git history that
   # load after it, so the running agent never writes this core.
   activeImage = pkgs.runCommand "autolith-active-image-${autolithSystem.version}" {
-    nativeBuildInputs = [ pkgs.gitMinimal ];
+    nativeBuildInputs = [ gitMinimal ];
   } ''
     export HOME="$TMPDIR/home"
     export XDG_CONFIG_HOME="$TMPDIR/config"
@@ -416,10 +441,10 @@ assert lib.assertMsg (commandName == null || portableName commandName)
 pkgs.writeShellApplication {
   name = launcherName;
   runtimeInputs = [
-    pkgs.bash
+    bash
     pkgs.coreutils
     # The full Git package would add Python, Perl and the manual.
-    pkgs.gitMinimal
+    gitMinimal
     pkgs.gnugrep
     runtime
   ] ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.bubblewrap pkgs.procps ];
@@ -472,7 +497,7 @@ pkgs.writeShellApplication {
     export AUTOLITH_ACTIVE_CORE="${activeImage}/autolith-active.core"
     export AUTOLITH_RECOVERY_CORE="${recoveryImage}/autolith-recovery.core"
 
-    exec ${pkgs.bash}/bin/bash "${autolithSystem}/bin/autolith" "$@"
+    exec ${bash}/bin/bash "${autolithSystem}/bin/autolith" "$@"
   '';
 
   meta = {
