@@ -17,13 +17,6 @@
 let
   lib = pkgs.lib;
   inherit (pkgs.stdenv.hostPlatform.extensions) sharedLibrary;
-  # Build SBCL with the default generational collector, as the release runtime
-  # does. nixpkgs selects the mark-region collector, whose saved cores are
-  # mostly zero-filled pages: an empty core is 109 MiB rather than 33 MiB.
-  # The nixpkgs install step also copies two outputs of the SBCL test suite,
-  # an ELF core object and an executable embedding it, into lib/sbcl/src.
-  # They are about 110 MiB each and nothing reads them. Remove the preInstall
-  # deletion once the pinned nixpkgs no longer installs them.
   # In this nixpkgs, pkgs.bash is the interactive shell with readline and
   # ncurses. Scripts need only the non-interactive one, which
   # writeShellApplication already uses.
@@ -73,22 +66,16 @@ let
     '';
   });
 
+  # Build SBCL with the default generational collector, as the release runtime
+  # does. nixpkgs selects the mark-region collector, whose saved cores are
+  # mostly zero-filled pages: an empty core is 109 MiB rather than 33 MiB.
+  # The binary cache has no such build, and the SBCL test suite would add
+  # about an hour to each CI build, so the build skips it.
   sbcl = pkgs.wrapLisp {
-    pkg = pkgs.sbcl.overrideAttrs (old: {
+    pkg = pkgs.sbcl.overrideAttrs {
       markRegionGC = false;
-      preInstall = (old.preInstall or "") + ''
-        rm -f src/runtime/embedcore-sbcl src/runtime/wrappedcore.o
-      '';
-    } // lib.optionalAttrs (pkgs.stdenv.hostPlatform.isDarwin && old.version == "2.6.6") {
-      # Upstream skips BUG-936304 because the stress test is unreliable.
-      # Remove this backport when nixpkgs moves to SBCL 2.6.7 or later.
-      patches = old.patches ++ [
-        (pkgs.fetchpatch {
-          url = "https://github.com/sbcl/sbcl/commit/117122e16d4404727e2e6e764faf83cb51d0d3c9.patch";
-          hash = "sha256-P5MqL1f53xIcwg9SlQpbF133t9Nr9/6YuK4HEpise1c=";
-        })
-      ];
-    });
+      doCheck = false;
+    };
     faslExt = "fasl";
     # These flags repeat the ones nixpkgs gives its own SBCL wrapper.
     flags = [ "--dynamic-space-size" "3000" ];
