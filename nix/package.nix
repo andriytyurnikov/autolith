@@ -32,23 +32,47 @@ let
   # writeShellApplication already uses.
   bash = pkgs.bashNonInteractive;
 
-  # Autolith records source provenance with Git but never needs translated Git
-  # messages. Without translations, git-sh-i18n always selects its fallthrough
-  # scheme, so its gettext path is dead and its reference can go. Git never
-  # runs the contrib examples or the links to them, which pull in interactive
-  # bash. The binary cache
-  # has no such build, so skip the long Git test suite.
+  # Autolith runs Git only on local repositories to record source provenance.
+  # This build drops what that use never reaches:
+  # - Translations. Without them, git-sh-i18n always selects its fallthrough
+  #   scheme, so its gettext path is dead and its reference can go.
+  # - Transport over HTTP. NO_CURL removes curl and its libraries.
+  # - The contrib examples and the links to them, which pull in interactive
+  #   bash.
+  # - Servers, mail, Scalar and the Tk interfaces.
+  # The binary cache has no such build, so skip the long Git test suite.
   gitMinimal = (pkgs.gitMinimal.override {
     nlsSupport = false;
     doInstallCheck = false;
   }).overrideAttrs (old: {
+    buildInputs = builtins.filter (input: (input.pname or "") != "curl") old.buildInputs;
+    makeFlags = old.makeFlags ++ [ "NO_CURL=1" ];
     nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.removeReferencesTo ];
+    # Removing files before the fixup phase keeps the debug output free of
+    # links to them.
+    postInstall = (old.postInstall or "") + ''
+      rm -r "$out/share/git/contrib" "$out/bin/git-jump" \
+        "$out/share/bash-completion/completions/git-prompt.sh" \
+        "$out/share/git-gui" "$out/share/gitk"
+      for program in scalar git-shell git-http-backend git-cvsserver; do
+        rm -f "$out/bin/$program" "$out/libexec/git-core/$program"
+      done
+      rm "$out/libexec/git-core/git-imap-send" \
+        "$out/libexec/git-core/git-citool" \
+        "$out/libexec/git-core/git-gui--askpass" \
+        "$out/libexec/git-core/git-gui--askyesno"
+      # The two git executables are identical copies.
+      cmp "$out/bin/git" "$out/libexec/git-core/git"
+      ln -sf ../libexec/git-core/git "$out/bin/git"
+      if find "$out" -xtype l | grep .; then
+        echo "The Git output contains dangling links." >&2
+        exit 1
+      fi
+    '';
     postFixup = (old.postFixup or "") + ''
       grep -q '^GIT_INTERNAL_GETTEXT_SH_SCHEME=fallthrough$' \
         "$out/libexec/git-core/git-sh-i18n"
       remove-references-to -t ${pkgs.gettext} "$out/libexec/git-core/git-sh-i18n"
-      rm -r "$out/share/git/contrib" "$out/bin/git-jump" \
-        "$out/share/bash-completion/completions/git-prompt.sh"
     '';
   });
 
