@@ -242,44 +242,6 @@ let
       substituteInPlace "$out/bin/autolith" \
         --replace-fail '#!/usr/bin/env bash' '#!${pkgs.bash}/bin/bash'
 
-      # Upstream launchers load .qlot/setup.lisp. Map that tiny interface to
-      # the Nix-provided ASDF registry so startup and image builds stay offline.
-      mkdir -p "$out/.qlot"
-      cat > "$out/.qlot/setup.lisp" <<'LISP'
-      (require :asdf)
-      ;; Match the ASDF used to compile the Nix-provided dependency FASLs.
-      (load (uiop:getenv "ASDF"))
-      (let* ((source-root (uiop:getenv "AUTOLITH_NIX_SOURCE_ROOT"))
-             (cache-root  (uiop:getenv "AUTOLITH_ASDF_CACHE")))
-        (when (and source-root cache-root)
-          (let* ((source
-                   (uiop:ensure-directory-pathname source-root))
-                 (configuration
-                   (asdf/output-translations:parse-output-translations-string
-                    (uiop:getenv "ASDF_OUTPUT_TRANSLATIONS")))
-                 (entry
-                   (find-if
-                    (lambda (candidate)
-                      (and (consp candidate)
-                           (stringp (first candidate))
-                           (uiop:pathname-equal
-                            source
-                            (uiop:ensure-directory-pathname
-                             (first candidate)))))
-                    (rest configuration))))
-            (unless entry
-              (error "No Nix ASDF mapping exists for ~A" source-root))
-            (setf (second entry) (format nil "~A//" cache-root))
-            (asdf:initialize-output-translations configuration))))
-      (defpackage #:ql
-        (:use #:cl)
-        (:export #:quickload))
-      (in-package #:ql)
-      (defun quickload (system &key silent &allow-other-keys)
-        (declare (ignore silent))
-        (asdf:load-system system))
-      LISP
-
       rm -f "$out/.gitignore"
       cp ${src}/.gitignore "$out/.gitignore"
       chmod u+w "$out/.gitignore"
@@ -380,6 +342,7 @@ let
     export AUTOLITH_SBCL_SOURCE_ROOT="${sbclSource}"
     export AUTOLITH_ASDF_CACHE="$TMPDIR/asdf-cache"
     export AUTOLITH_NIX_SOURCE_ROOT="${autolithSystem}/"
+    export AUTOLITH_DEPENDENCY_SOURCE=asdf
     export AUTOLITH_INSTALLATION_KIND=nix
     export GIT_CONFIG_COUNT=1
     export GIT_CONFIG_KEY_0=safe.directory
@@ -407,6 +370,7 @@ let
     export AUTOLITH_SBCL_SOURCE_ROOT="${sbclSource}"
     export AUTOLITH_ASDF_CACHE="$TMPDIR/asdf-cache"
     export AUTOLITH_NIX_SOURCE_ROOT="${autolithSystem}/"
+    export AUTOLITH_DEPENDENCY_SOURCE=asdf
     export AUTOLITH_INSTALLATION_KIND=nix
     export COLORLISP_NATIVE_LIBRARY="${colorlispNativeLibrary}/lib/libcolorlisp-tree-sitter${sharedLibrary}"
     export AUTOLITH_FFF_LIBRARY="${fffLibrary}/lib/libfff_c${sharedLibrary}"
@@ -502,6 +466,7 @@ pkgs.writeShellApplication {
       "$asdf_cache")
     export AUTOLITH_ASDF_CACHE="$asdf_cache"
     export AUTOLITH_NIX_SOURCE_ROOT="${autolithSystem}/"
+    export AUTOLITH_DEPENDENCY_SOURCE=asdf
     export AUTOLITH_INSTALLATION_KIND=nix
 
     export AUTOLITH_ACTIVE_CORE="${activeImage}/autolith-active.core"

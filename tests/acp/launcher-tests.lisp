@@ -535,6 +535,38 @@ exit 1
                    "a repeated restore does not overwrite later consumers")))
   nil)
 
+(-> test-dependency-loader-selection () null)
+(defun test-dependency-loader-selection ()
+  "Test that the dependency loader ignores a qlot setup only for inherited dependencies."
+  (with-test-configuration (configuration root)
+    (declare (ignore configuration))
+    (let ((setup   (merge-pathnames "setup.lisp" root))
+          (missing (merge-pathnames "missing-setup.lisp" root))
+          (marker  (merge-pathnames "setup-loaded" root)))
+      (test-write-text
+       setup
+       (format nil "(with-open-file (stream ~S :direction :output :if-exists :supersede :if-does-not-exist :create))~%"
+               (namestring marker)))
+      (dolist (case (list (list nil    setup   ':locked    t)
+                          (list nil    missing nil         nil)
+                          (list "qlot" setup   ':locked    t)
+                          (list "asdf" setup   ':inherited nil)
+                          (list "asdf" missing ':inherited nil)))
+        (destructuring-bind (source pathname expected-mode expected-loaded-p) case
+          (when (probe-file marker)
+            (delete-file marker))
+          (with-test-environment (("AUTOLITH_DEPENDENCY_SOURCE" source)
+                                  ("ASDF" nil)
+                                  ("AUTOLITH_NIX_SOURCE_ROOT" nil)
+                                  ("AUTOLITH_ASDF_CACHE" nil))
+            (let ((mode (uiop:symbol-call '#:cl-user '#:autolith-script-load-dependencies
+                                          pathname)))
+              (test-assert (eq mode expected-mode)
+                           (format nil "~S selects ~S" case mode))
+              (test-assert (eq (and (probe-file marker) t) expected-loaded-p)
+                           (format nil "~S loads the setup only if expected" case))))))))
+  nil)
+
 (-> test-source-worker-bootstrap-output () null)
 (defun test-source-worker-bootstrap-output ()
   "Keep bootstrap streams off the real worker protocol without hiding evaluated output."
