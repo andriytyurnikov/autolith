@@ -237,6 +237,7 @@ let
     src = colorlispSource;
     # Any SBCL can run the build script, so the cached nixpkgs one is used.
     nativeBuildInputs = [ pkgs.sbcl ];
+    strictDeps = true;
     dontConfigure = true;
     buildPhase = ''
       runHook preBuild
@@ -272,6 +273,7 @@ let
     version = "0.1.0";
     src = clExecSandboxSource;
     nativeBuildInputs = [ bash ];
+    strictDeps = true;
     dontConfigure = true;
     buildPhase = ''
       runHook preBuild
