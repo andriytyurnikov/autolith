@@ -112,6 +112,39 @@ let
     };
   };
 
+  # The nixpkgs builder compiles from $src and copies the build directory with
+  # the FASLs to $out. The FASLs then name their source files under $src, so
+  # the closure holds every source twice. These phases copy the sources to
+  # $out first and compile them there. The FASLs then name the copies.
+  buildLispSystem = args:
+    let
+      systemsPattern = lib.concatMapStringsSep "\\|"
+        (lib.replaceStrings [ "." "+" ] [ "[.]" "[+]" ]) args.systems;
+      # The build runs the Lisp program that the derivation records.
+      lisp = "${system.pkg}/bin/${system.program} ${toString system.flags}";
+      system = sbcl.buildASDFSystem (args // {
+        buildPhase = ''
+          runHook preBuild
+          mkdir -p "$out"
+          cp -r * "$out"
+          export CL_SOURCE_REGISTRY="$CL_SOURCE_REGISTRY:$out//"
+          export ASDF_OUTPUT_TRANSLATIONS="${builtins.storeDir}:${builtins.storeDir}"
+          ${lisp} < "$buildScript"
+          runHook postBuild
+        '';
+        # The output keeps only the system definitions that the build compiled,
+        # as in the nixpkgs install phase.
+        installPhase = ''
+          runHook preInstall
+          find "$out" -name '*.asd' \
+            | grep -v '/\(${systemsPattern}\)[.]asd$' \
+            | xargs rm -f || true
+          runHook postInstall
+        '';
+      });
+    in
+    system;
+
   # Build every release of RELEASES, with each Lisp dependency from the same set.
   lispReleaseSet = releases: lib.fix (self: lib.mapAttrs (name: release:
     let
@@ -122,7 +155,7 @@ let
         lispLibs = map (dependency: self.${dependency}) release.lispLibs;
       };
     in
-    sbcl.buildASDFSystem (settings // (releaseOverrides.${name} or (_: { })) settings))
+    buildLispSystem (settings // (releaseOverrides.${name} or (_: { })) settings))
     releases);
 
   # The test releases add FiveAM and change no release of the package, so the
@@ -256,7 +289,7 @@ let
     '';
   };
 
-  autolithSystem = sbcl.buildASDFSystem {
+  autolithSystem = buildLispSystem {
     pname = "autolith";
     version = lib.removeSuffix "\n" (builtins.readFile "${metadataSource}/VERSION");
     inherit src;
