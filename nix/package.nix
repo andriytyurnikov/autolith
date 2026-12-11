@@ -220,9 +220,9 @@ let
     src = colorlispSource;
   };
 
-  # The Lisp system needs only its code, highlight queries and licenses. Its
-  # FASLs record their source paths, so the C sources of the vendored grammars
-  # stay out of this tree instead of being kept alive at runtime.
+  # The Lisp system needs only its code, highlight queries and licenses. The
+  # Lisp build copies its source tree into its output, so this tree leaves out
+  # the C sources of the vendored grammars.
   colorlispLispSource = pkgs.runCommand "colorlisp-lisp-source" {} ''
     cp -R ${colorlispSource} "$out"
     chmod -R u+w "$out"
