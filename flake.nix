@@ -69,6 +69,7 @@
             inherit pkgs;
             inherit (inputs) crane defingerprinter;
             src = upgradeSource;
+            metadataSource = source;
           };
           cacheName = builtins.baseNameOf (toString autolith.autolithSystem);
           upgradeCacheName =

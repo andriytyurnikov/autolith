@@ -2,6 +2,10 @@
 , src
 , crane
 , defingerprinter
+  # Evaluation reads the version and lock files from this path. A src that a
+  # derivation builds needs a plain path here, because evaluation cannot read
+  # derivation outputs.
+, metadataSource ? src
   # Packagers that ship Autolith under another name set these defaults in the
   # launcher. Nonempty AUTOLITH_* environment variables override these defaults.
 , directoryName ? null
@@ -68,8 +72,8 @@ let
     # These flags repeat the ones nixpkgs gives its own SBCL wrapper.
     flags = [ "--dynamic-space-size" "3000" ];
   };
-  minimumSbclVersion = lib.removeSuffix "\n" (builtins.readFile "${src}/sbcl-minimum.version");
-  fffSourceCommit = lib.removeSuffix "\n" (builtins.readFile "${src}/native/fff/commit");
+  minimumSbclVersion = lib.removeSuffix "\n" (builtins.readFile "${metadataSource}/sbcl-minimum.version");
+  fffSourceCommit = lib.removeSuffix "\n" (builtins.readFile "${metadataSource}/native/fff/commit");
 
   # The Lisp dependency graph comes from qlfile.lock through
   # script/lock-nix-sources.lisp. That script writes nix/sources.nix, which
@@ -77,7 +81,7 @@ let
   # that Autolith loads. Evaluation fails while the two files disagree, so
   # nothing in the graph is edited by hand.
   lispSources = import ./sources.nix;
-  lispSourcesCurrent = builtins.hashFile "sha256" "${src}/qlfile.lock" == lispSources.lock;
+  lispSourcesCurrent = builtins.hashFile "sha256" "${metadataSource}/qlfile.lock" == lispSources.lock;
 
   # A locked source is a fixed-output derivation, so evaluation downloads
   # nothing, and a substituted package never needs its sources at all.
@@ -254,7 +258,7 @@ let
 
   autolithSystem = sbcl.buildASDFSystem {
     pname = "autolith";
-    version = lib.removeSuffix "\n" (builtins.readFile "${src}/VERSION");
+    version = lib.removeSuffix "\n" (builtins.readFile "${metadataSource}/VERSION");
     inherit src;
     systems = [ "autolith" "autolith/structural" "autolith/debug" ];
     lispLibs = map (name: lispReleases.${name}) lispSources.packageLibs;
